@@ -1,7 +1,9 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
-import React, { useMemo, useState } from 'react';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useFocusEffect, useRouter } from 'expo-router';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+    Alert,
     Dimensions,
     FlatList,
     Image,
@@ -9,6 +11,7 @@ import {
     KeyboardAvoidingView,
     Modal,
     Platform,
+    RefreshControl,
     SafeAreaView,
     ScrollView,
     StyleSheet,
@@ -18,28 +21,24 @@ import {
     TouchableWithoutFeedback,
     View,
 } from 'react-native';
+import { Listing as DatabaseListing, deleteListing, getAllListings } from '../lib/listings';
+import { supabase } from '../lib/supabase';
 
 const { width } = Dimensions.get('window');
 const itemWidth = (width - 72) / 2; // 2 columns with more padding
 
-interface Listing {
-  id: string;
-  price: number;
-  location: string;
-  roomType: 'Single' | 'Double';
-  images: string[];
-  description: string;
-  amenities: string[];
-  rentType: 'Sublease' | 'Yearly' | 'Month to Month';
-  moveInDate: string;
-  moveOutDate?: string; // Only for sublease listings
-  utilities: {
+const DEAL_BREAKERS = ['No Pets', 'No Smoking', 'No Parties', 'Quiet Hours'];
+
+// Use the database listing type but extend it for UI compatibility
+type Listing = DatabaseListing & {
+  roomType?: string; // For backward compatibility
+  utilities?: {
     electricity: number;
     water: number;
     internet: number;
     gas?: number;
   };
-}
+};
 
 // Mock data for listings
 const mockListings: Listing[] = [
@@ -234,6 +233,7 @@ interface Filters {
   roomTypes: string[];
   priceRange: { min: number; max: number };
   amenities: string[];
+  dealBreakers: string[];
 }
 
 export default function ListingsScreen() {
@@ -244,25 +244,162 @@ export default function ListingsScreen() {
   const [currentImageIndices, setCurrentImageIndices] = useState<{ [key: string]: number }>({});
   const [modalImageIndex, setModalImageIndex] = useState(0);
   const [filterModalVisible, setFilterModalVisible] = useState(false);
+  const [searchModalVisible, setSearchModalVisible] = useState(false);
   const [fullScreenImageVisible, setFullScreenImageVisible] = useState(false);
   const [fullScreenImageUrl, setFullScreenImageUrl] = useState('');
   const [filters, setFilters] = useState<Filters>({
     leaseTypes: [],
     roomTypes: [],
     priceRange: { min: 0, max: 2000 },
-    amenities: []
+    amenities: [],
+    dealBreakers: []
   });
   const [tempFilters, setTempFilters] = useState<Filters>({
     leaseTypes: [],
     roomTypes: [],
     priceRange: { min: 0, max: 2000 },
-    amenities: []
+    amenities: [],
+    dealBreakers: []
   });
   const [minPriceInput, setMinPriceInput] = useState('0');
   const [maxPriceInput, setMaxPriceInput] = useState('2000');
+  
+  // Database state
+  const [listings, setListings] = useState<Listing[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  const [savedListings, setSavedListings] = useState<string[]>([]);
+  const [savedRoommates, setSavedRoommates] = useState<string[]>([]);
+  
+  // Navigation state
+  const [activeTab, setActiveTab] = useState<'listings' | 'roommates'>('listings');
+
+  // Load listings and current user on component mount
+  useEffect(() => {
+    loadListings();
+    getCurrentUser();
+    loadSavedItems();
+  }, []);
+
+  const getCurrentUser = async () => {
+    try {
+      const { data: { user } } = await supabase.auth.getUser();
+      setCurrentUserId(user?.id || null);
+    } catch (error) {
+      console.error('Error getting current user:', error);
+    }
+  };
+
+  const loadSavedItems = async () => {
+    try {
+      const savedListingsData = await AsyncStorage.getItem('savedListings');
+      const savedRoommatesData = await AsyncStorage.getItem('savedRoommates');
+      
+      if (savedListingsData) {
+        setSavedListings(JSON.parse(savedListingsData));
+      }
+      if (savedRoommatesData) {
+        setSavedRoommates(JSON.parse(savedRoommatesData));
+      }
+    } catch (error) {
+      console.error('Error loading saved items:', error);
+    }
+  };
+
+  const toggleSaveListing = async (listingId: string) => {
+    try {
+      const newSavedListings = savedListings.includes(listingId)
+        ? savedListings.filter(id => id !== listingId)
+        : [...savedListings, listingId];
+      
+      setSavedListings(newSavedListings);
+      await AsyncStorage.setItem('savedListings', JSON.stringify(newSavedListings));
+    } catch (error) {
+      console.error('Error saving listing:', error);
+    }
+  };
+
+  const toggleSaveRoommate = async (roommateId: string) => {
+    try {
+      const newSavedRoommates = savedRoommates.includes(roommateId)
+        ? savedRoommates.filter(id => id !== roommateId)
+        : [...savedRoommates, roommateId];
+      
+      setSavedRoommates(newSavedRoommates);
+      await AsyncStorage.setItem('savedRoommates', JSON.stringify(newSavedRoommates));
+    } catch (error) {
+      console.error('Error saving roommate:', error);
+    }
+  };
+
+  // Reload listings when screen comes into focus (when user returns from add-listing)
+  useFocusEffect(
+    useCallback(() => {
+      loadListings();
+    }, [])
+  );
+
+  const loadListings = async () => {
+    try {
+      const result = await getAllListings();
+      if (result.success && result.data) {
+        // Transform database listings to match UI expectations
+        const transformedListings = result.data.map(listing => ({
+          ...listing,
+          roomType: listing.room_type, // Add backward compatibility
+          moveInDate: listing.move_in_date,
+          moveOutDate: listing.move_out_date,
+          rentType: listing.rent_type as 'Sublease' | 'Yearly' | 'Month to Month',
+        }));
+        setListings(transformedListings);
+      } else {
+        console.error('Failed to load listings:', result.error);
+      }
+    } catch (error) {
+      console.error('Error loading listings:', error);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleRefresh = async () => {
+    setIsRefreshing(true);
+    await loadListings();
+    setIsRefreshing(false);
+  };
+
+  const handleDeleteListing = async (listingId: string, listingTitle: string) => {
+    Alert.alert(
+      'Delete Listing',
+      `Are you sure you want to delete "${listingTitle}"? This action cannot be undone.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { 
+          text: 'Delete', 
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              const result = await deleteListing(listingId);
+              if (result.success) {
+                // Remove the listing from local state immediately
+                setListings(prev => prev.filter(listing => listing.id !== listingId));
+                Alert.alert('Success', 'Listing deleted successfully');
+              } else {
+                Alert.alert('Error', result.error || 'Failed to delete listing');
+              }
+            } catch (error) {
+              console.error('Error deleting listing:', error);
+              Alert.alert('Error', 'Failed to delete listing. Please try again.');
+            }
+          }
+        }
+      ]
+    );
+  };
 
   const filteredListings = useMemo(() => {
-    let results = mockListings;
+    let results = listings;
     
     // Apply search filter
     if (searchQuery.trim()) {
@@ -299,7 +436,7 @@ export default function ListingsScreen() {
     }
     
     return results;
-  }, [searchQuery, filters]);
+  }, [listings, searchQuery, filters]);
 
   const handleListingPress = (listing: Listing) => {
     setSelectedListing(listing);
@@ -432,6 +569,34 @@ export default function ListingsScreen() {
                 </TouchableOpacity>
               ))}
             </ScrollView>
+            
+            {/* Action buttons */}
+            <View style={styles.listingActionButtons}>
+              {/* Save button for all listings (except user's own) */}
+              {currentUserId && item.user_id !== currentUserId && (
+                <TouchableOpacity 
+                  style={styles.saveButton}
+                  onPress={() => toggleSaveListing(item.id)}
+                >
+                  <Ionicons 
+                    name={savedListings.includes(item.id) ? "heart" : "heart-outline"} 
+                    size={16} 
+                    color={savedListings.includes(item.id) ? "#EF4444" : "#FFFFFF"} 
+                  />
+                </TouchableOpacity>
+              )}
+              
+              {/* Delete button for user's own listings */}
+              {currentUserId && item.user_id === currentUserId && (
+                <TouchableOpacity 
+                  style={styles.deleteButton}
+                  onPress={() => handleDeleteListing(item.id, item.title)}
+                >
+                  <Ionicons name="trash-outline" size={16} color="#FFFFFF" />
+                </TouchableOpacity>
+              )}
+            </View>
+            
             {item.images.length > 1 && (
               <View style={styles.imageIndicator}>
                 <Text style={styles.imageCount}>{currentIndex + 1}/{item.images.length}</Text>
@@ -449,32 +614,61 @@ export default function ListingsScreen() {
       
       {/* Header */}
       <View style={styles.header}>
-        <Text style={styles.headerTitle}>🏠 Roomatch</Text>
-        <Text style={styles.headerSubtitle}>Find Your Perfect Room</Text>
-      </View>
-
-      {/* Search Bar */}
-      <View style={styles.searchContainer}>
-        <View style={styles.searchBar}>
-          <Ionicons name="search" size={20} color="#6B7280" style={styles.searchIcon} />
-          <TextInput
-            style={styles.searchInput}
-            placeholder="Search by location..."
-            placeholderTextColor="#6B7280"
-            value={searchQuery}
-            onChangeText={setSearchQuery}
-            autoCapitalize="none"
-            autoCorrect={false}
-            returnKeyType="search"
-            onSubmitEditing={() => {}}
-          />
-          {searchQuery.length > 0 && (
-            <TouchableOpacity onPress={() => setSearchQuery('')}>
-              <Ionicons name="close-circle" size={20} color="#6B7280" />
+        <View style={styles.headerContent}>
+          <View style={styles.headerLeft}>
+            <Text style={styles.headerTitle}>🏠 Roomatch</Text>
+            <Text style={styles.headerSubtitle}>Find Your Perfect Room</Text>
+          </View>
+          <View style={styles.headerRight}>
+            <TouchableOpacity 
+              style={styles.searchButton} 
+              onPress={() => setSearchModalVisible(true)}
+            >
+              <Ionicons name="search" size={20} color="#6B7280" />
             </TouchableOpacity>
-          )}
+            <TouchableOpacity 
+              style={styles.addButton} 
+              onPress={() => router.push('/add-listing')}
+            >
+              <Ionicons name="add" size={24} color="#FFFFFF" />
+            </TouchableOpacity>
+          </View>
         </View>
       </View>
+
+      {/* Tab Toggle */}
+      <View style={styles.tabContainer}>
+        <TouchableOpacity
+          style={[
+            styles.tabButton,
+            activeTab === 'listings' && styles.tabButtonActive
+          ]}
+          onPress={() => setActiveTab('listings')}
+        >
+          <Text style={[
+            styles.tabText,
+            activeTab === 'listings' && styles.tabTextActive
+          ]}>
+            Listings
+          </Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={[
+            styles.tabButton,
+            activeTab === 'roommates' && styles.tabButtonActive
+          ]}
+          onPress={() => setActiveTab('roommates')}
+        >
+          <Text style={[
+            styles.tabText,
+            activeTab === 'roommates' && styles.tabTextActive
+          ]}>
+            Roommate Search
+          </Text>
+        </TouchableOpacity>
+      </View>
+
+
 
       {/* Filter Toolbar */}
       <View style={styles.filterToolbar}>
@@ -546,16 +740,58 @@ export default function ListingsScreen() {
         </Text>
       </View>
 
-      {/* Listings Grid */}
-      <FlatList
-        data={filteredListings}
-        renderItem={renderListingItem}
-        keyExtractor={(item) => item.id}
-        numColumns={2}
-        contentContainerStyle={styles.listContainer}
-        columnWrapperStyle={styles.row}
-        showsVerticalScrollIndicator={false}
-      />
+      {/* Content based on active tab */}
+      {activeTab === 'listings' ? (
+        /* Listings Grid */
+        <FlatList
+          data={filteredListings}
+          renderItem={renderListingItem}
+          keyExtractor={(item) => item.id}
+          numColumns={2}
+          contentContainerStyle={styles.listContainer}
+          columnWrapperStyle={styles.row}
+          showsVerticalScrollIndicator={false}
+          refreshControl={
+            <RefreshControl
+              refreshing={isRefreshing}
+              onRefresh={handleRefresh}
+              colors={['#4F46E5']}
+              tintColor="#4F46E5"
+            />
+          }
+          ListEmptyComponent={() => (
+            <View style={styles.emptyContainer}>
+              <Ionicons name="home-outline" size={64} color="#9CA3AF" />
+              <Text style={styles.emptyTitle}>
+                {isLoading ? 'Loading listings...' : 'No listings found'}
+              </Text>
+              <Text style={styles.emptySubtitle}>
+                {isLoading 
+                  ? 'Please wait while we fetch the latest listings'
+                  : 'Try adjusting your search or filters'
+                }
+              </Text>
+            </View>
+          )}
+        />
+      ) : (
+        /* Roommate Search */
+        <View style={styles.roommateSearchContainer}>
+          <View style={styles.emptyContainer}>
+            <Ionicons name="people-outline" size={64} color="#9CA3AF" />
+            <Text style={styles.emptyTitle}>Roommate Search</Text>
+            <Text style={styles.emptySubtitle}>
+              Connect with potential roommates who share your lifestyle and preferences
+            </Text>
+            <TouchableOpacity 
+              style={styles.exploreButton}
+              onPress={() => router.push('/roommate-search')}
+            >
+              <Text style={styles.exploreButtonText}>Explore Roommates</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      )}
 
       {/* Listing Detail Modal */}
       <Modal
@@ -636,10 +872,7 @@ export default function ListingsScreen() {
                     <Text style={styles.detailSectionTitle}>Utility Cost Estimate</Text>
                     <View style={styles.utilitySimpleContainer}>
                       <Text style={styles.utilityTotalValue}>
-                        ${(selectedListing.utilities.electricity + 
-                           selectedListing.utilities.water + 
-                           selectedListing.utilities.internet + 
-                           (selectedListing.utilities.gas || 0))}/month
+                        ${selectedListing.utilities_cost || 0}/month
                       </Text>
                       <Text style={styles.utilityNote}>
                         Estimated monthly utilities cost
@@ -795,6 +1028,31 @@ export default function ListingsScreen() {
                       ))}
                     </View>
                   </View>
+
+                  {/* Deal Breakers Filter */}
+                  <View style={styles.filterSection}>
+                    <Text style={styles.filterSectionTitle}>Deal Breakers</Text>
+                    <Text style={styles.filterSectionSubtitle}>Select preferences that are important to you</Text>
+                    <View style={styles.filterOptionsRow}>
+                      {DEAL_BREAKERS.map(dealBreaker => (
+                        <TouchableOpacity
+                          key={dealBreaker}
+                          style={[
+                            styles.filterOption,
+                            tempFilters.dealBreakers.includes(dealBreaker) && styles.filterOptionSelected
+                          ]}
+                          onPress={() => toggleTempFilter('dealBreakers', dealBreaker)}
+                        >
+                          <Text style={[
+                            styles.filterOptionText,
+                            tempFilters.dealBreakers.includes(dealBreaker) && styles.filterOptionTextSelected
+                          ]}>
+                            {dealBreaker}
+                          </Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                  </View>
                 </ScrollView>
 
                 {/* Modal Footer with Buttons */}
@@ -810,6 +1068,53 @@ export default function ListingsScreen() {
             </KeyboardAvoidingView>
           </View>
         </TouchableWithoutFeedback>
+      </Modal>
+
+      {/* Search Modal */}
+      <Modal
+        animationType="slide"
+        transparent={true}
+        visible={searchModalVisible}
+        onRequestClose={() => setSearchModalVisible(false)}
+      >
+        <View style={styles.searchModalContainer}>
+          <View style={styles.searchModalContent}>
+            <View style={styles.searchModalHeader}>
+              <Text style={styles.searchModalTitle}>
+                {activeTab === 'listings' ? 'Search Listings' : 'Search Roommates'}
+              </Text>
+              <TouchableOpacity onPress={() => setSearchModalVisible(false)} style={styles.closeButton}>
+                <Ionicons name="close" size={24} color="#6B7280" />
+              </TouchableOpacity>
+            </View>
+            
+            <View style={styles.searchInputContainer}>
+              <Ionicons name="search" size={20} color="#6B7280" style={styles.searchIcon} />
+              <TextInput
+                style={styles.searchModalInput}
+                placeholder={activeTab === 'listings' ? "Search by location..." : "Search by name..."}
+                placeholderTextColor="#6B7280"
+                value={searchQuery}
+                onChangeText={setSearchQuery}
+                autoCapitalize="none"
+                autoCorrect={false}
+                autoFocus={true}
+              />
+              {searchQuery.length > 0 && (
+                <TouchableOpacity onPress={() => setSearchQuery('')}>
+                  <Ionicons name="close-circle" size={20} color="#6B7280" />
+                </TouchableOpacity>
+              )}
+            </View>
+            
+            <TouchableOpacity 
+              style={styles.searchButton}
+              onPress={() => setSearchModalVisible(false)}
+            >
+              <Text style={styles.searchButtonText}>Search</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
       </Modal>
 
       {/* Full Screen Image Modal */}
@@ -840,19 +1145,19 @@ export default function ListingsScreen() {
           <Text style={styles.toolbarButtonTextActive}>Listings</Text>
         </TouchableOpacity>
         
-        <TouchableOpacity style={styles.toolbarButton} onPress={() => router.push('/profile')}>
-          <Ionicons name="person-outline" size={24} color="#6B7280" />
-          <Text style={styles.toolbarButtonText}>Profile</Text>
-        </TouchableOpacity>
-        
-        <TouchableOpacity style={styles.toolbarButton} onPress={() => router.push('/add-listing')}>
-          <Ionicons name="add-circle-outline" size={24} color="#6B7280" />
-          <Text style={styles.toolbarButtonText}>Add</Text>
+        <TouchableOpacity style={styles.toolbarButton} onPress={() => router.push('/my-listings')}>
+          <Ionicons name="list-outline" size={24} color="#6B7280" />
+          <Text style={styles.toolbarButtonText}>My Listings</Text>
         </TouchableOpacity>
         
         <TouchableOpacity style={styles.toolbarButton} onPress={() => router.push('/messages')}>
           <Ionicons name="chatbubble-outline" size={24} color="#6B7280" />
           <Text style={styles.toolbarButtonText}>Messages</Text>
+        </TouchableOpacity>
+        
+        <TouchableOpacity style={styles.toolbarButton} onPress={() => router.push('/profile')}>
+          <Ionicons name="person-outline" size={24} color="#6B7280" />
+          <Text style={styles.toolbarButtonText}>Profile</Text>
         </TouchableOpacity>
       </View>
     </SafeAreaView>
@@ -865,10 +1170,30 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFFFFF',
   },
   header: {
-    alignItems: 'center',
     paddingTop: 20,
     paddingBottom: 16,
     paddingHorizontal: 24,
+  },
+  headerContent: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  headerLeft: {
+    flex: 1,
+  },
+  headerRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  searchButton: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: '#F3F4F6',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   headerTitle: {
     fontSize: 24,
@@ -879,6 +1204,67 @@ const styles = StyleSheet.create({
   headerSubtitle: {
     fontSize: 14,
     color: '#6B7280',
+  },
+  addButton: {
+    backgroundColor: '#4F46E5',
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#000',
+    shadowOffset: {
+      width: 0,
+      height: 2,
+    },
+    shadowOpacity: 0.1,
+    shadowRadius: 3.84,
+    elevation: 5,
+  },
+  tabContainer: {
+    flexDirection: 'row',
+    backgroundColor: '#F3F4F6',
+    marginHorizontal: 20,
+    marginVertical: 16,
+    borderRadius: 25,
+    padding: 4,
+  },
+  tabButton: {
+    flex: 1,
+    paddingVertical: 12,
+    alignItems: 'center',
+    borderRadius: 20,
+  },
+  tabButtonActive: {
+    backgroundColor: '#FFFFFF',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.1,
+    shadowRadius: 4,
+    elevation: 2,
+  },
+  tabText: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#6B7280',
+  },
+  tabTextActive: {
+    color: '#1F2937',
+  },
+  roommateSearchContainer: {
+    flex: 1,
+  },
+  exploreButton: {
+    backgroundColor: '#4F46E5',
+    paddingHorizontal: 24,
+    paddingVertical: 12,
+    borderRadius: 20,
+    marginTop: 20,
+  },
+  exploreButtonText: {
+    color: '#FFFFFF',
+    fontSize: 16,
+    fontWeight: '600',
   },
   searchContainer: {
     paddingHorizontal: 24,
@@ -980,6 +1366,34 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     paddingHorizontal: 8,
     paddingVertical: 4,
+  },
+  listingActionButtons: {
+    position: 'absolute',
+    top: 8,
+    left: 8,
+    flexDirection: 'row',
+    gap: 8,
+  },
+  saveButton: {
+    backgroundColor: 'rgba(0, 0, 0, 0.6)',
+    borderRadius: 16,
+    width: 32,
+    height: 32,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  deleteButton: {
+    backgroundColor: '#EF4444',
+    borderRadius: 16,
+    width: 32,
+    height: 32,
+    justifyContent: 'center',
+    alignItems: 'center',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.25,
+    shadowRadius: 4,
+    elevation: 5,
   },
   imageCount: {
     color: '#FFFFFF',
@@ -1225,6 +1639,12 @@ const styles = StyleSheet.create({
     color: '#1F2937',
     marginBottom: 12,
   },
+  filterSectionSubtitle: {
+    fontSize: 14,
+    color: '#6B7280',
+    marginBottom: 12,
+    lineHeight: 20,
+  },
   filterOptionsRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -1328,6 +1748,27 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: '#FFFFFF',
   },
+  emptyContainer: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingVertical: 80,
+    paddingHorizontal: 32,
+  },
+  emptyTitle: {
+    fontSize: 20,
+    fontWeight: '600',
+    color: '#1F2937',
+    textAlign: 'center',
+    marginTop: 16,
+    marginBottom: 8,
+  },
+  emptySubtitle: {
+    fontSize: 16,
+    color: '#6B7280',
+    textAlign: 'center',
+    lineHeight: 24,
+  },
   // Full Screen Image Modal styles
   fullScreenOverlay: {
     flex: 1,
@@ -1379,5 +1820,45 @@ const styles = StyleSheet.create({
     color: '#4F46E5',
     marginTop: 4,
     fontWeight: '600',
+  },
+  
+  // Search Modal styles
+  searchModalContainer: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.5)',
+    justifyContent: 'flex-end',
+  },
+  searchModalContent: {
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    padding: 24,
+    paddingBottom: 40,
+  },
+  searchModalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 20,
+  },
+  searchModalTitle: {
+    fontSize: 20,
+    fontWeight: '600',
+    color: '#1F2937',
+  },
+  searchInputContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#F9FAFB',
+    borderRadius: 20,
+    paddingHorizontal: 16,
+    marginBottom: 20,
+  },
+  searchModalInput: {
+    flex: 1,
+    height: 48,
+    fontSize: 16,
+    color: '#1F2937',
+    marginLeft: 12,
   },
 });

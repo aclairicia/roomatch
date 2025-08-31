@@ -146,19 +146,19 @@ export default function MessagesScreen() {
           <Text style={styles.toolbarButtonText}>Listings</Text>
         </TouchableOpacity>
         
-        <TouchableOpacity style={styles.toolbarButton} onPress={() => router.push('/profile')}>
-          <Ionicons name="person-outline" size={24} color="#6B7280" />
-          <Text style={styles.toolbarButtonText}>Profile</Text>
-        </TouchableOpacity>
-        
-        <TouchableOpacity style={styles.toolbarButton} onPress={() => router.push('/add-listing')}>
-          <Ionicons name="add-circle-outline" size={24} color="#6B7280" />
-          <Text style={styles.toolbarButtonText}>Add</Text>
+        <TouchableOpacity style={styles.toolbarButton} onPress={() => router.push('/my-listings')}>
+          <Ionicons name="list-outline" size={24} color="#6B7280" />
+          <Text style={styles.toolbarButtonText}>My Listings</Text>
         </TouchableOpacity>
         
         <TouchableOpacity style={styles.toolbarButton} onPress={() => {}}>
           <Ionicons name="chatbubble" size={24} color="#4F46E5" />
           <Text style={styles.toolbarButtonTextActive}>Messages</Text>
+        </TouchableOpacity>
+        
+        <TouchableOpacity style={styles.toolbarButton} onPress={() => router.push('/profile')}>
+          <Ionicons name="person-outline" size={24} color="#6B7280" />
+          <Text style={styles.toolbarButtonText}>Profile</Text>
         </TouchableOpacity>
       </View>
     </SafeAreaView>

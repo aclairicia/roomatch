@@ -13,25 +13,61 @@ import {
     TouchableWithoutFeedback,
     View,
 } from 'react-native';
+import { sendVerificationEmail } from '../lib/supabase';
 
 export default function SignUpScreen() {
   const router = useRouter();
   const [email, setEmail] = useState('');
   const [isLoading, setIsLoading] = useState(false);
 
-  const handleSignUp = () => {
+  const handleSignUp = async () => {
     if (!email.trim()) {
       Alert.alert('Error', 'Please enter your student email address');
       return;
     }
 
+    if (!email.includes('@') || !email.includes('.edu')) {
+      Alert.alert('Error', 'Please enter a valid .edu email address');
+      return;
+    }
+
     setIsLoading(true);
-    
-    // Simulate API call with placeholder
-    setTimeout(() => {
+
+    try {
+      const cleanEmail = email.trim().toLowerCase();
+      console.log('Attempting to send OTP to:', cleanEmail);
+      
+      const result = await sendVerificationEmail(cleanEmail);
+      
+      if (result.success) {
+        console.log('OTP request successful, navigating to verification');
+        // Navigate immediately and show success message on verification screen
+        router.push({
+          pathname: '/verification',
+          params: { email: cleanEmail }
+        });
+      } else {
+        console.error('OTP request failed:', result.error);
+        
+        // Show more specific error messages
+        let errorMessage = result.error || 'Failed to send verification code.';
+        
+        if (errorMessage.includes('rate limit')) {
+          errorMessage = 'Too many attempts. Please wait a few minutes before trying again.';
+        } else if (errorMessage.includes('invalid_email')) {
+          errorMessage = 'Please enter a valid email address.';
+        } else if (errorMessage.includes('email not confirmed')) {
+          errorMessage = 'Please check your email and try again.';
+        }
+        
+        Alert.alert('Error', errorMessage + ' Please try again.');
+      }
+    } catch (error) {
+      console.error('Signup error:', error);
+      Alert.alert('Error', 'An unexpected error occurred. Please check your internet connection and try again.');
+    } finally {
       setIsLoading(false);
-      router.push('/verification');
-    }, 1000);
+    }
   };
 
   return (
@@ -63,7 +99,6 @@ export default function SignUpScreen() {
                 autoCorrect={false}
                 editable={!isLoading}
                 returnKeyType="done"
-                onSubmitEditing={Keyboard.dismiss}
               />
               <Text style={styles.inputHint}>
                 We'll send a verification code to your email

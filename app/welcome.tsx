@@ -39,6 +39,14 @@ export default function WelcomeScreen() {
         <TouchableOpacity style={styles.getStartedButton} onPress={handleGetStarted}>
           <Text style={styles.getStartedButtonText}>Get Started</Text>
         </TouchableOpacity>
+        
+        {/* Login Button */}
+        <TouchableOpacity 
+          style={styles.loginButton}
+          onPress={() => router.push('/login')}
+        >
+          <Text style={styles.loginButtonText}>Already have an account? Log In</Text>
+        </TouchableOpacity>
       </View>
     </SafeAreaView>
   );
@@ -98,5 +106,15 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 18,
     fontWeight: '600',
+  },
+  loginButton: {
+    marginTop: 16,
+    paddingVertical: 14,
+  },
+  loginButtonText: {
+    color: '#4F46E5',
+    fontSize: 16,
+    fontWeight: '600',
+    textAlign: 'center',
   },
 });

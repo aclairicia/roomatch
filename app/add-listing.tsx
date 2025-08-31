@@ -1,7 +1,10 @@
+import { Ionicons } from '@expo/vector-icons';
+import * as ImagePicker from 'expo-image-picker';
 import { useRouter } from 'expo-router';
 import React, { useState } from 'react';
 import {
     Alert,
+    Image,
     Keyboard,
     KeyboardAvoidingView,
     Platform,
@@ -14,6 +17,7 @@ import {
     TouchableWithoutFeedback,
     View,
 } from 'react-native';
+import { createListing } from '../lib/listings';
 
 const ROOM_TYPES = ['Single', 'Double'];
 const RENT_TYPES = ['Sublease', 'Yearly', 'Month to Month'];
@@ -22,6 +26,9 @@ const AMENITIES_OPTIONS = ['WiFi', 'Laundry', 'Kitchen Access', 'Parking', 'AC',
 export default function AddListingScreen() {
   const router = useRouter();
   const [title, setTitle] = useState('');
+  const [bio, setBio] = useState('');
+  const [description, setDescription] = useState('');
+  const [optionalNotes, setOptionalNotes] = useState('');
   const [price, setPrice] = useState('');
   const [location, setLocation] = useState('');
   const [roomType, setRoomType] = useState('');
@@ -30,6 +37,7 @@ export default function AddListingScreen() {
   const [moveOutDate, setMoveOutDate] = useState('');
   const [utilityEstimate, setUtilityEstimate] = useState('');
   const [selectedAmenities, setSelectedAmenities] = useState<string[]>([]);
+  const [selectedPhotos, setSelectedPhotos] = useState<string[]>([]);
   const [isLoading, setIsLoading] = useState(false);
 
   const handleAmenityToggle = (amenity: string) => {
@@ -40,7 +48,42 @@ export default function AddListingScreen() {
     );
   };
 
-  const handleSubmit = () => {
+  const requestPermissions = async () => {
+    const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (status !== 'granted') {
+      Alert.alert('Permission needed', 'Please grant camera roll permissions to upload photos.');
+      return false;
+    }
+    return true;
+  };
+
+  const pickImages = async () => {
+    const hasPermission = await requestPermissions();
+    if (!hasPermission) return;
+
+    try {
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ImagePicker.MediaTypeOptions.Images,
+        allowsMultipleSelection: true,
+        quality: 0.8,
+        aspect: [4, 3],
+      });
+
+      if (!result.canceled && result.assets) {
+        const newPhotos = result.assets.map(asset => asset.uri);
+        setSelectedPhotos(prev => [...prev, ...newPhotos].slice(0, 5)); // Max 5 photos
+      }
+    } catch (error) {
+      console.error('Error picking images:', error);
+      Alert.alert('Error', 'Failed to select images. Please try again.');
+    }
+  };
+
+  const removePhoto = (index: number) => {
+    setSelectedPhotos(prev => prev.filter((_, i) => i !== index));
+  };
+
+  const handleSubmit = async () => {
     if (!title.trim()) {
       Alert.alert('Error', 'Please enter a listing title');
       return;
@@ -61,16 +104,61 @@ export default function AddListingScreen() {
       Alert.alert('Error', 'Please select a rent type');
       return;
     }
+    if (!moveInDate.trim()) {
+      Alert.alert('Error', 'Please enter a move-in date');
+      return;
+    }
+
+    // Validate move-out date for subleases
+    if (rentType === 'Sublease' && !moveOutDate.trim()) {
+      Alert.alert('Error', 'Please enter a move-out date for sublease listings');
+      return;
+    }
 
     setIsLoading(true);
     
-    // Simulate listing creation
-    setTimeout(() => {
+    try {
+      // Create listing data
+      const listingData = {
+        title: title.trim(),
+        bio: bio.trim(),
+        description: description.trim() || `${roomType} room available for ${rentType.toLowerCase()} in ${location.trim()}`,
+        optional_notes: optionalNotes.trim(),
+        price: parseFloat(price),
+        location: location.trim(),
+        room_type: roomType,
+        rent_type: rentType,
+        move_in_date: moveInDate.trim(),
+        move_out_date: rentType === 'Sublease' ? moveOutDate.trim() : undefined,
+        utilities_cost: utilityEstimate ? parseFloat(utilityEstimate) : 0,
+        amenities: selectedAmenities,
+        images: selectedPhotos.length > 0 ? selectedPhotos : [
+          'https://images.unsplash.com/photo-1522708323590-d24dbb6b0267?w=800&h=600&fit=crop',
+          'https://images.unsplash.com/photo-1560448204-e02f11c3d0e2?w=800&h=600&fit=crop',
+          'https://images.unsplash.com/photo-1502672260266-1c1ef2d93688?w=800&h=600&fit=crop'
+        ], // Use selected photos or fallback to default images
+      };
+
+      const result = await createListing(listingData);
+      
+      if (result.success) {
+        // Navigate back to listings immediately and show success message
+        router.push('/listings');
+        
+        // Show success message after navigation
+        setTimeout(() => {
+          Alert.alert('Success', 'Your listing has been created and is now live!');
+        }, 500);
+      } else {
+        console.error('Failed to create listing:', result.error);
+        Alert.alert('Error', result.error || 'Failed to create listing. Please try again.');
+      }
+    } catch (error) {
+      console.error('Error creating listing:', error);
+      Alert.alert('Error', 'Failed to create listing. Please try again.');
+    } finally {
       setIsLoading(false);
-      Alert.alert('Success', 'Your listing has been created!', [
-        { text: 'OK', onPress: () => router.push('/listings') }
-      ]);
-    }, 1500);
+    }
   };
 
   return (
@@ -108,7 +196,38 @@ export default function AddListingScreen() {
                     autoCapitalize="sentences"
                     autoCorrect={false}
                     returnKeyType="next"
-                    onSubmitEditing={() => Keyboard.dismiss()}
+                  />
+                </View>
+
+                <View style={styles.inputContainer}>
+                  <Text style={styles.inputLabel}>Bio/Personal Message</Text>
+                  <TextInput
+                    style={[styles.input, styles.textArea]}
+                    placeholder="Hi! I'm looking for someone to sublease... Tell potential roommates about yourself and what you're looking for."
+                    placeholderTextColor="#9CA3AF"
+                    value={bio}
+                    onChangeText={setBio}
+                    autoCapitalize="sentences"
+                    autoCorrect={true}
+                    multiline={true}
+                    numberOfLines={4}
+                    textAlignVertical="top"
+                  />
+                </View>
+
+                <View style={styles.inputContainer}>
+                  <Text style={styles.inputLabel}>Description (Optional)</Text>
+                  <TextInput
+                    style={[styles.input, styles.textArea]}
+                    placeholder="Describe your room, location, and any special features..."
+                    placeholderTextColor="#9CA3AF"
+                    value={description}
+                    onChangeText={setDescription}
+                    autoCapitalize="sentences"
+                    autoCorrect={true}
+                    multiline={true}
+                    numberOfLines={4}
+                    textAlignVertical="top"
                   />
                 </View>
 
@@ -122,7 +241,6 @@ export default function AddListingScreen() {
                     onChangeText={setPrice}
                     keyboardType="numeric"
                     returnKeyType="next"
-                    onSubmitEditing={() => Keyboard.dismiss()}
                   />
                 </View>
 
@@ -137,7 +255,6 @@ export default function AddListingScreen() {
                     autoCapitalize="words"
                     autoCorrect={false}
                     returnKeyType="next"
-                    onSubmitEditing={() => Keyboard.dismiss()}
                   />
                 </View>
               </View>
@@ -204,7 +321,6 @@ export default function AddListingScreen() {
                     onChangeText={setMoveInDate}
                     autoCapitalize="words"
                     returnKeyType="next"
-                    onSubmitEditing={() => Keyboard.dismiss()}
                   />
                 </View>
 
@@ -238,7 +354,6 @@ export default function AddListingScreen() {
                     onChangeText={setUtilityEstimate}
                     keyboardType="numeric"
                     returnKeyType="done"
-                    onSubmitEditing={() => Keyboard.dismiss()}
                   />
                 </View>
               </View>
@@ -265,6 +380,72 @@ export default function AddListingScreen() {
                     </TouchableOpacity>
                   ))}
                 </View>
+              </View>
+
+              {/* Optional Notes Section */}
+              <View style={styles.section}>
+                <Text style={styles.sectionTitle}>Optional Notes</Text>
+                <TextInput
+                  style={[styles.input, styles.textArea]}
+                  placeholder="If you're interested or have any questions, feel free to message me. I'd be happy to share more details or schedule a tour!"
+                  placeholderTextColor="#9CA3AF"
+                  value={optionalNotes}
+                  onChangeText={setOptionalNotes}
+                  autoCapitalize="sentences"
+                  autoCorrect={true}
+                  multiline={true}
+                  numberOfLines={3}
+                  textAlignVertical="top"
+                />
+              </View>
+
+              {/* Photos Section */}
+              <View style={styles.section}>
+                <Text style={styles.sectionTitle}>Photos (Optional)</Text>
+                <Text style={styles.sectionSubtitle}>Add up to 5 photos to showcase your room</Text>
+                
+                {/* Selected Photos */}
+                {selectedPhotos.length > 0 && (
+                  <ScrollView 
+                    horizontal 
+                    showsHorizontalScrollIndicator={false}
+                    style={styles.photosScrollView}
+                  >
+                    {selectedPhotos.map((photo, index) => (
+                      <View key={index} style={styles.photoContainer}>
+                        <Image source={{ uri: photo }} style={styles.selectedPhoto} />
+                        <TouchableOpacity 
+                          style={styles.removePhotoButton}
+                          onPress={() => removePhoto(index)}
+                        >
+                          <Ionicons name="close-circle" size={24} color="#EF4444" />
+                        </TouchableOpacity>
+                      </View>
+                    ))}
+                  </ScrollView>
+                )}
+
+                {/* Add Photos Button */}
+                <TouchableOpacity 
+                  style={styles.addPhotosButton}
+                  onPress={pickImages}
+                  disabled={selectedPhotos.length >= 5}
+                >
+                  <Ionicons 
+                    name="camera-outline" 
+                    size={24} 
+                    color={selectedPhotos.length >= 5 ? "#9CA3AF" : "#4F46E5"} 
+                  />
+                  <Text style={[
+                    styles.addPhotosText,
+                    selectedPhotos.length >= 5 && styles.addPhotosTextDisabled
+                  ]}>
+                    {selectedPhotos.length >= 5 
+                      ? 'Maximum 5 photos reached' 
+                      : `Add Photos (${selectedPhotos.length}/5)`
+                    }
+                  </Text>
+                </TouchableOpacity>
               </View>
             </View>
           </ScrollView>
@@ -337,6 +518,12 @@ const styles = StyleSheet.create({
     color: '#1F2937',
     marginBottom: 16,
   },
+  sectionSubtitle: {
+    fontSize: 14,
+    color: '#6B7280',
+    marginBottom: 16,
+    lineHeight: 20,
+  },
   inputContainer: {
     marginBottom: 16,
   },
@@ -355,6 +542,10 @@ const styles = StyleSheet.create({
     fontSize: 16,
     backgroundColor: '#FFFFFF',
     color: '#1F2937',
+  },
+  textArea: {
+    height: 120,
+    paddingVertical: 16,
   },
   singleLineOptionsContainer: {
     flexDirection: 'row',
@@ -428,5 +619,52 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 18,
     fontWeight: '600',
+  },
+  // Photo upload styles
+  photosScrollView: {
+    marginBottom: 16,
+  },
+  photoContainer: {
+    position: 'relative',
+    marginRight: 12,
+  },
+  selectedPhoto: {
+    width: 100,
+    height: 100,
+    borderRadius: 12,
+    backgroundColor: '#F3F4F6',
+  },
+  removePhotoButton: {
+    position: 'absolute',
+    top: -8,
+    right: -8,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 12,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.1,
+    shadowRadius: 4,
+    elevation: 3,
+  },
+  addPhotosButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 20,
+    paddingHorizontal: 16,
+    borderWidth: 2,
+    borderColor: '#E5E7EB',
+    borderRadius: 12,
+    borderStyle: 'dashed',
+    backgroundColor: '#F9FAFB',
+    gap: 12,
+  },
+  addPhotosText: {
+    fontSize: 16,
+    fontWeight: '500',
+    color: '#4F46E5',
+  },
+  addPhotosTextDisabled: {
+    color: '#9CA3AF',
   },
 });
